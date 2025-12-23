@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Jogo 3D - Sala com Colisão</title>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: sans-serif; touch-action: none; background: #000; }
+        #menu {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.9); color: white;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            z-index: 20; text-align: center;
+        }
+        button { padding: 12px 30px; font-size: 18px; background: #27ae60; color: white; border: none; border-radius: 8px; }
+        .ui-overlay { position: absolute; bottom: 20px; width: 100%; pointer-events: none; z-index: 10; display: flex; justify-content: space-between; padding: 0 20px; box-sizing: border-box; }
+        .move-controls { display: grid; grid-template-columns: repeat(3, 45px); grid-template-rows: repeat(2, 45px); gap: 5px; pointer-events: auto; }
+        .btn {
+            width: 45px; height: 45px; background: rgba(255,255,255,0.15);
+            border: 1px solid rgba(255,255,255,0.3); border-radius: 8px;
+            display: flex; align-items: center; justify-content: center;
+            color: white; font-size: 14px; user-select: none; pointer-events: auto;
+        }
+        #btnJump { width: 60px; height: 60px; border-radius: 50%; background: rgba(231, 76, 60, 0.4); }
+        #interact-hint { 
+            position: absolute; top: 20%; left: 50%; transform: translate(-50%, -50%);
+            color: yellow; font-weight: bold; display: none; pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="menu">
+        <h1>SALA DE METAL</h1>
+        <p>Aproxime-se dos botões coloridos para abrir as portas.<br>O teto e as paredes agora têm colisão.</p>
+        <button onclick="startGame()">INICIAR</button>
+    </div>
+
+    <div id="interact-hint">CLIQUE NO BOTÃO DA PORTA</div>
+
+    <div class="ui-overlay">
+        <div class="move-controls">
+            <div></div><div class="btn" id="btnFwd">↑</div><div></div>
+            <div class="btn" id="btnLeft">←</div><div class="btn" id="btnBwd">↓</div><div class="btn" id="btnRight">→</div>
+        </div>
+        <div class="btn" id="btnJump">PULO</div>
+    </div>
+
+    <script type="importmap">
+        { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+
+        let scene, camera, renderer, player;
+        let move = { fwd: false, bwd: false, lft: false, rgt: false };
+        let velocityY = 0, isJumping = false;
+        let lon = 0, lat = 0, phi = 0, theta = 0, touchX, touchY;
+        
+        const colliders = []; // Array para armazenar objetos sólidos
+        const doors = []; // Array para as portas
+
+        function createBox(w, h, d, x, y, z, rotY, color, isWall = true) {
+            const geo = new THREE.BoxGeometry(w, h, d);
+            const mat = new THREE.MeshPhongMaterial({ color: color });
+            const mesh = new THREE.Mesh(geo, mat);
+            mesh.position.set(x, y, z);
+            mesh.rotation.y = rotY;
+            scene.add(mesh);
+            if(isWall) {
+                mesh.geometry.computeBoundingBox();
+                colliders.push(mesh);
+            }
+            return mesh;
+        }
+
+        function createDoorSystem(x, z, rotY) {
+            // Porta de Metal
+            const door = createBox(1.8, 3, 0.2, x, 1.5, z, rotY, 0x7f8c8d);
+            door.userData = { open: false, startZ: z, startX: x, axis: rotY === 0 ? 'x' : 'z' };
+            doors.push(door);
+
+            // Botão Interativo (Painel)
+            const btnX = rotY === 0 ? x + 1.5 : x;
+            const btnZ = rotY === 0 ? z : z + 1.5;
+            const btn = createBox(0.2, 0.4, 0.2, btnX, 1.2, btnZ, 0, 0xe74c3c, false);
+            btn.userData = { isButton: true, parentDoor: door };
+            colliders.push(btn); 
+        }
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x050505);
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            document.body.appendChild(renderer.domElement);
+
+            const light = new THREE.PointLight(0xffffff, 30, 20);
+            light.position.set(0, 3.5, 0);
+            scene.add(light);
+            scene.add(new THREE.AmbientLight(0x404040, 0.5));
+
+            // Chão e Teto
+            createBox(12, 0.2, 12, 0, -0.1, 0, 0, 0x222222); // Chão
+            createBox(12, 0.2, 12, 0, 4.1, 0, 0, 0x111111); // Teto
+
+            // Parede Frente (Sólida)
+            createBox(10, 4, 0.5, 0, 2, -5, 0, 0x2c3e50);
+            // Parede Esquerda (com Porta)
+            createBox(4, 4, 0.5, -5, 2, -3, Math.PI/2, 0x2c3e50);
+            createBox(4, 4, 0.5, -5, 2, 3, Math.PI/2, 0x2c3e50);
+            createDoorSystem(-5, 0, Math.PI/2);
+            // Parede Direita (com Porta)
+            createBox(4, 4, 0.5, 5, 2, -3, Math.PI/2, 0x2c3e50);
+            createBox(4, 4, 0.5, 5, 2, 3, Math.PI/2, 0x2c3e50);
+            createDoorSystem(5, 0, Math.PI/2);
+            // Parede Trás (Vão aberto)
+            createBox(3, 4, 0.5, -3.5, 2, 5, 0, 0x2c3e50);
+            createBox(3, 4, 0.5, 3.5, 2, 5, 0, 0x2c3e50);
+            createBox(4, 1, 0.5, 0, 3.5, 5, 0, 0x2c3e50);
+
+            player = new THREE.Group();
+            player.position.set(0, 1.6, 0);
+            scene.add(player);
+            player.add(camera);
+
+            setupControls();
+            animate();
+        }
+
+        function checkCollision(newPos) {
+            const playerBB = new THREE.Box3().setFromCenterAndSize(newPos, new THREE.Vector3(0.6, 1.8, 0.6));
+            for (let obj of colliders) {
+                const objBB = new THREE.Box3().setFromObject(obj);
+                if (playerBB.intersectsBox(objBB)) return true;
+            }
+            // Colisão com as portas (se fechadas)
+            for (let door of doors) {
+                if (!door.userData.open) {
+                    const doorBB = new THREE.Box3().setFromObject(door);
+                    if (playerBB.intersectsBox(doorBB)) return true;
+                }
+            }
+            return false;
+        }
+
+        function setupControls() {
+            const bind = (id, prop) => {
+                const el = document.getElementById(id);
+                el.ontouchstart = (e) => { e.preventDefault(); move[prop] = true; };
+                el.ontouchend = () => move[prop] = false;
+            };
+            bind('btnFwd', 'fwd'); bind('btnBwd', 'bwd');
+            bind('btnLeft', 'lft'); bind('btnRight', 'rgt');
+
+            document.getElementById('btnJump').ontouchstart = (e) => {
+                if (!isJumping) { velocityY = 0.12; isJumping = true; }
+            };
+
+            // Clique na tela para interagir com botão da porta
+            document.addEventListener('touchstart', (e) => {
+                if(e.target.classList.contains('btn')) return;
+                touchX = e.touches[0].pageX; touchY = e.touches[0].pageY;
+                
+                // Tenta abrir porta ao clicar no centro da tela
+                doors.forEach(door => {
+                    const dist = player.position.distanceTo(door.position);
+                    if(dist < 2.5) door.userData.open = !door.userData.open;
+                });
+            });
+
+            document.addEventListener('touchmove', (e) => {
+                if(e.target.classList.contains('btn')) return;
+                let dx = e.touches[0].pageX - touchX;
+                let dy = e.touches[0].pageY - touchY;
+                touchX = e.touches[0].pageX; touchY = e.touches[0].pageY;
+                lon -= dx * 0.25; lat -= dy * 0.25;
+                lat = Math.max(-85, Math.min(85, lat));
+            });
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            phi = THREE.MathUtils.degToRad(90 - lat);
+            theta = THREE.MathUtils.degToRad(lon);
+            const target = new THREE.Vector3();
+            target.setFromSphericalCoords(1, phi, theta);
+            camera.lookAt(player.position.clone().add(target));
+
+            const speed = 0.08;
+            const dir = new THREE.Vector3();
+            camera.getWorldDirection(dir);
+            dir.y = 0; dir.normalize();
+            const side = new THREE.Vector3().crossVectors(camera.up, dir).normalize();
+
+            let nextPos = player.position.clone();
+            if (move.fwd) nextPos.addScaledVector(dir, speed);
+            if (move.bwd) nextPos.addScaledVector(dir, -speed);
+            if (move.lft) nextPos.addScaledVector(side, speed);
+            if (move.rgt) nextPos.addScaledVector(side, -speed);
+
+            if (!checkCollision(nextPos)) {
+                player.position.copy(nextPos);
+            }
+
+            // Animação das portas
+            doors.forEach(door => {
+                const targetPos = door.userData.open ? 3 : 0;
+                if(door.userData.axis === 'z') {
+                    door.position.z += (door.userData.startZ + (door.userData.open ? 2.5 : 0) - door.position.z) * 0.1;
+                } else {
+                    door.position.x += (door.userData.startX + (door.userData.open ? 2.5 : 0) - door.position.x) * 0.1;
+                }
+            });
+
+            player.position.y += velocityY;
+            if (player.position.y > 1.6) { velocityY -= 0.006; } 
+            else { player.position.y = 1.6; velocityY = 0; isJumping = false; }
+
+            renderer.render(scene, camera);
+        }
+
+        window.startGame = () => { document.getElementById('menu').style.display = 'none'; init(); };
+    </script>
+</body>
+</html>
